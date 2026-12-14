@@ -209,3 +209,22 @@ test('11 changed receipt obligation between Learning readback and ACK is quarant
  assert.equal(r.deliveryAcknowledged,false);
  assert.equal(d.counts.ack,0);
 });
+
+test('12 receipt ACK identity must be an actual string',async()=>{
+ const d=harness();
+ assert.equal((await run(d)).deliveryAcknowledged,true);
+ d.acks[obligationId].ackRecordId=['receipt-ack-001'];
+ const r=await run(d);
+ assert.equal(r.status,'DISPUTED');
+ assert.equal(r.deliveryAcknowledged,false);
+ assert.equal(d.counts.ack,1);
+});
+test('13 receipt ACK readback digest must be an actual string',async()=>{
+ const d=harness();
+ assert.equal((await run(d)).deliveryAcknowledged,true);
+ d.acks[obligationId].ackReadbackSha256=[hex('8')];
+ const r=await run(d);
+ assert.equal(r.status,'DISPUTED');
+ assert.equal(r.deliveryAcknowledged,false);
+ assert.equal(d.counts.ack,1);
+});
