@@ -18,6 +18,9 @@ const ID=/^[A-Za-z0-9][A-Za-z0-9._:-]{2,159}$/;
 // Admission key uses colon separators. The two tuple IDs must not contain
 // colon or distinct request/outcome pairs can collide in its wire format.
 const KEY_PART=/^[A-Za-z0-9][A-Za-z0-9._-]{2,159}$/;
+const isId=x=>typeof x==='string'&&ID.test(x);
+const isHash=x=>typeof x==='string'&&HASH.test(x);
+const isKeyPart=x=>typeof x==='string'&&KEY_PART.test(x);
 export const LEARNING_OBLIGATION_SCHEMA='leeway.receipt.learning-obligation.v1';
 export const LEARNING_EVENT_SCHEMA='leeway.learning.verified-technical-outcome.v1';
 export const INSTITUTIONAL_SCOPE='LEEWAY_INSTITUTIONAL_NONPERSONAL';
@@ -53,10 +56,10 @@ export function digestLearningEvent(event){
 export function assessCommittedObligation(obligation,{obligationId,scope=INSTITUTIONAL_SCOPE}={}){
  if(!hasExact(obligation,obligationKeys)||!hasExact(obligation?.event,eventKeys))
   return blocked('OBLIGATION_SCHEMA_UNRECOGNIZED');
- if(!ID.test(obligationId||'')||obligation.obligationId!==obligationId||
-    !KEY_PART.test(obligation.requestId)||!KEY_PART.test(obligation.outcomeId)||
-    !ID.test(obligation.receiptRecordId)||!ID.test(obligation.receiptCommitId)||
-    !HASH.test(obligation.receiptHash)||!HASH.test(obligation.eventDigest))
+ if(!isId(obligationId||'')||obligation.obligationId!==obligationId||
+    !isKeyPart(obligation.requestId)||!isKeyPart(obligation.outcomeId)||
+    !isId(obligation.receiptRecordId)||!isId(obligation.receiptCommitId)||
+    !isHash(obligation.receiptHash)||!isHash(obligation.eventDigest))
   return blocked('OBLIGATION_IDENTITY_OR_DIGEST_INVALID');
  if(obligation.schema!==LEARNING_OBLIGATION_SCHEMA||
     obligation.event.schema!==LEARNING_EVENT_SCHEMA||
@@ -70,9 +73,9 @@ export function assessCommittedObligation(obligation,{obligationId,scope=INSTITU
  if(e.scope!==scope||e.requestId!==obligation.requestId||
     e.outcomeId!==obligation.outcomeId||e.receiptHash!==obligation.receiptHash||
     ![e.formulaReceiptHash,e.veritasPreReceiptHash,e.veritasPostReceiptHash,
-       e.independentReadbackHash].every(x=>HASH.test(x))||
-    !ID.test(e.capabilityId)||!ID.test(e.patternCode)||
-    !/^[a-f0-9]{40}$/.test(e.sourceRevision)||!OUTCOMES.includes(e.outcomeState))
+       e.independentReadbackHash].every(x=>isHash(x))||
+    !isId(e.capabilityId)||!isId(e.patternCode)||
+    !(typeof e.sourceRevision==='string'&&/^[a-f0-9]{40}$/.test(e.sourceRevision))||!OUTCOMES.includes(e.outcomeState))
   return blocked('EVENT_PROVENANCE_OR_OUTCOME_INVALID');
  if(digestLearningEvent(e)!==obligation.eventDigest)
   return disputed('OBLIGATION_EVENT_DIGEST_MISMATCH');
@@ -94,7 +97,7 @@ async function inspectBindings(deps,scope){
   try{proof=await deps[key].verifyBinding({role,scope,readOnly:key!=='canonicalLedger'});}
   catch{return blocked('PROVIDER_BINDING_CHECK_FAILED:'+role);}
   if(proof?.status!=='QUALIFIED'||proof.role!==role||proof.scope!==scope||
-     proof.independentlyAuthenticated!==true||!ID.test(proof.providerId||''))
+     proof.independentlyAuthenticated!==true||!isId(proof.providerId||''))
    return blocked('PROVIDER_NOT_INDEPENDENTLY_QUALIFIED:'+role);
   if(providerIds.has(proof.providerId))
    return blocked('INDEPENDENT_AUTHORITY_ROLE_SEPARATION_FAILED');
@@ -102,9 +105,9 @@ async function inspectBindings(deps,scope){
  }
  return {status:'QUALIFIED_BOUNDARY_CLAIM'};
 }
-const actualRecord=(record,obligation)=>obj(record)&&record.status==='ADMITTED_VERIFIED'&&
+const actualRecord=(record,obligation,expectedRecordId)=>obj(record)&&record.status==='ADMITTED_VERIFIED'&&
  record.authority==='leeway-learning-ledger'&&record.durableReadbackVerified===true&&
- ID.test(record.recordId||'')&&HASH.test(record.readbackSha256||'')&&
+ isId(record.recordId||'')&&record.recordId===expectedRecordId&&isHash(record.readbackSha256||'')&&
  record.admissionKey===obligation.admissionKey&&
  record.requestId===obligation.requestId&&record.outcomeId===obligation.outcomeId&&
  record.receiptHash===obligation.receiptHash&&
@@ -130,7 +133,7 @@ export async function reconcileLearningObligation({
  obligationId,receiptAuthority,independentVeritas,canonicalLedger,
  scope=INSTITUTIONAL_SCOPE
 }={}){
- if(!ID.test(obligationId||'')||scope!==INSTITUTIONAL_SCOPE)
+ if(!isId(obligationId||'')||scope!==INSTITUTIONAL_SCOPE)
   return blocked('INGRESS_SCOPE_OR_ID_INVALID');
  const deps={receiptAuthority,independentVeritas,canonicalLedger};
  const binding=await inspectBindings(deps,scope);
@@ -186,7 +189,7 @@ export async function reconcileLearningObligation({
   try{record=await canonicalLedger.readback({recordId,admissionKey:obligation.admissionKey,
      scope,readOnly:true});}
   catch{return pending('CANONICAL_LEARNING_READBACK_UNAVAILABLE',{admissionKey:obligation.admissionKey});}
-  if(!actualRecord(record,obligation))
+  if(!actualRecord(record,obligation,recordId))
    return disputed('LEARNING_READBACK_IDENTITY_OR_DIGEST_DISPUTED',
      {admissionKey:obligation.admissionKey});
   return result('ADMITTED_VERIFIED','CANONICAL_SAME_KEY_DURABLE_READBACK',{
@@ -207,7 +210,7 @@ export async function reconcileLearningObligation({
  if(found?.status==='FOUND'){
    if(found.eventDigest!==obligation.eventDigest)
      return disputed('ADMISSION_KEY_REUSED_WITH_DIFFERENT_DIGEST',{admissionKey:obligation.admissionKey});
-   if(!ID.test(found.recordId||''))
+   if(!isId(found.recordId||''))
      return disputed('CANONICAL_RECORD_ID_INVALID');
    return readAndCheck(found.recordId);
  }
@@ -227,7 +230,7 @@ export async function reconcileLearningObligation({
  if(accepted?.status==='CONFLICT')
    return disputed('CANONICAL_ADMISSION_KEY_CONFLICT',{admissionKey:obligation.admissionKey});
  if(!['ADMITTED','ALREADY_ADMITTED'].includes(accepted?.status)||
-    !ID.test(accepted?.recordId||'')||
+    !isId(accepted?.recordId||'')||
     accepted.eventDigest!==obligation.eventDigest)
    return pending('CANONICAL_ADMISSION_RESPONSE_UNQUALIFIED_RECONCILE_BY_KEY',
      {admissionKey:obligation.admissionKey});
@@ -274,14 +277,14 @@ export async function drainCommittedLearningObligations({
  if(binding?.status!=='QUALIFIED'||
     binding.role!=='CANONICAL_RECEIPT_OUTBOX_READER'||
     binding.scope!==scope||binding.independentlyAuthenticated!==true||
-    !ID.test(binding.providerId||''))
+    !isId(binding.providerId||''))
   return blocked('RECEIPT_OUTBOX_PROVIDER_UNQUALIFIED');
  let ids;
  try{ids=await receiptAuthority.listPendingObligationIds({
    scope,limit,readOnly:true});}
  catch{return pending('RECEIPT_OUTBOX_PENDING_INDEX_UNAVAILABLE');}
  if(!Array.isArray(ids)||ids.length>limit||
-    ids.some(x=>!ID.test(x||''))||new Set(ids).size!==ids.length)
+    ids.some(x=>!isId(x||''))||new Set(ids).size!==ids.length)
   return blocked('RECEIPT_OUTBOX_PENDING_INDEX_INVALID');
  const results=[];
  for(const obligationId of ids){
