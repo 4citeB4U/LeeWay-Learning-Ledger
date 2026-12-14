@@ -393,3 +393,53 @@ test('37 authenticated Learning readback must correlate original receipt commit 
  assert.equal(r.status,'DISPUTED');
  assert.equal(r.reason,'LEARNING_READBACK_IDENTITY_OR_DIGEST_DISPUTED');
 });
+
+test('38 returned durable record ID must equal the newly admitted record ID',async()=>{
+ const d=makeProviders();
+ const prior=d.canonicalLedger.readback;
+ d.canonicalLedger.readback=async args=>({...await prior(args),recordId:'foreign-record-001'});
+ const r=await run(d);
+ assert.equal(r.status,'DISPUTED');
+ assert.equal(r.canonicalLearningAdmitted,false);
+ assert.equal(d.writes,1);
+ safe(r);
+});
+test('39 replay rejects a different record ID despite matching admission key and event digest',async()=>{
+ const d=makeProviders();
+ assert.equal((await run(d)).status,'ADMITTED_VERIFIED');
+ const prior=d.canonicalLedger.readback;
+ d.canonicalLedger.readback=async args=>({...await prior(args),recordId:'foreign-record-002'});
+ const r=await run(d);
+ assert.equal(r.status,'DISPUTED');
+ assert.equal(r.canonicalLearningAdmitted,false);
+ assert.equal(d.writes,1);
+ safe(r);
+});
+test('40 provider IDs cannot exploit array-to-string coercion to bypass distinct role identity',async()=>{
+ const d=makeProviders();
+ for(const key of Object.keys(roles)){
+  const prior=d[key].verifyBinding;
+  d[key].verifyBinding=async args=>({...await prior(args),providerId:['shared-provider-001']});
+ }
+ const r=await run(d);
+ assert.equal(r.status,'BLOCKED');
+ assert.equal(d.writes,0);
+ safe(r);
+});
+test('41 a hash-shaped array is not a valid Formula lineage digest',()=>{
+ const o=makeObligation();
+ o.event.formulaReceiptHash=[H('b')];
+ o.eventDigest=digestLearningEvent(o.event);
+ const r=assessCommittedObligation(o,{obligationId});
+ assert.equal(r.status,'BLOCKED');
+ assert.equal(r.reason,'EVENT_PROVENANCE_OR_OUTCOME_INVALID');
+});
+test('42 readback SHA-256 must be a string rather than a coercible array',async()=>{
+ const d=makeProviders();
+ const prior=d.canonicalLedger.readback;
+ d.canonicalLedger.readback=async args=>({...await prior(args),readbackSha256:[H('9')]});
+ const r=await run(d);
+ assert.equal(r.status,'DISPUTED');
+ assert.equal(r.canonicalLearningAdmitted,false);
+ safe(r);
+});
