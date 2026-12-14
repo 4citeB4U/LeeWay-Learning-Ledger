@@ -17,6 +17,8 @@ import {
 
 const HASH=/^[a-f0-9]{64}$/;
 const ID=/^[A-Za-z0-9][A-Za-z0-9._:-]{2,159}$/;
+const isId=x=>typeof x==='string'&&ID.test(x);
+const isHash=x=>typeof x==='string'&&HASH.test(x);
 const respond=(status,reason,more={})=>({
  status,reason,deliveryAcknowledged:false,canonicalHistoryRewritten:false,
  productionAdmissionAuthorized:false,skillPromotionAuthorized:false,
@@ -29,8 +31,8 @@ const ackMatches=(ack,obligation,learning)=>{
  if(ack?.status!=='ACKNOWLEDGED_VERIFIED'||
     ack.authority!=='CANONICAL_RECEIPT_AUTHORITY'||
     ack.durableReadbackVerified!==true||
-    !ID.test(ack.ackRecordId||'')||
-    !HASH.test(ack.ackReadbackSha256||''))return false;
+    !isId(ack.ackRecordId||'')||
+    !isHash(ack.ackReadbackSha256||''))return false;
  return ack.obligationId===obligation.obligationId&&
     ack.receiptCommitId===obligation.receiptCommitId&&
     ack.receiptRecordId===obligation.receiptRecordId&&
@@ -52,7 +54,7 @@ export async function reconcileLearningDeliveryAck({
  obligationId,receiptAuthority,independentVeritas,canonicalLedger,
  scope=INSTITUTIONAL_SCOPE
 }={}){
- if(!ID.test(obligationId||'')||scope!==INSTITUTIONAL_SCOPE)
+ if(!isId(obligationId||'')||scope!==INSTITUTIONAL_SCOPE)
    return blocked('ACK_SCOPE_OR_OBLIGATION_INVALID');
  if(typeof receiptAuthority?.readCommittedObligation!=='function'||
     typeof receiptAuthority?.readDeliveryAck!=='function'||
