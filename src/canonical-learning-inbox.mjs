@@ -9,6 +9,7 @@ WHERE: src/canonical-learning-inbox.mjs.
 WHEN: 2026-10-27, Creator-authorized source hardening.
 HOW: Host-qualified read-only receipt obligation, independent proof, unique admission key, read-before-retry and durable readback.
 AUTHORIZED_ROLES: No independent signer, receipt writer, new database, production permission or personal-data transfer.
+DB02.71: Additive v2 source-review consumer; original v1 custody remains unchanged.
 LICENSE: MIT.
 */
 import {createHash} from 'node:crypto';
@@ -23,6 +24,8 @@ const isHash=x=>typeof x==='string'&&HASH.test(x);
 const isKeyPart=x=>typeof x==='string'&&KEY_PART.test(x);
 export const LEARNING_OBLIGATION_SCHEMA='leeway.receipt.learning-obligation.v1';
 export const LEARNING_EVENT_SCHEMA='leeway.learning.verified-technical-outcome.v1';
+export const LEARNING_OBLIGATION_SCHEMA_V2='leeway.receipt.learning-obligation.v2';
+export const LEARNING_EVENT_SCHEMA_V2='leeway.learning.verified-technical-outcome.v2';
 export const INSTITUTIONAL_SCOPE='LEEWAY_INSTITUTIONAL_NONPERSONAL';
 export const OUTCOMES=Object.freeze(['VERIFIED_SUCCESS','VERIFIED_FAILURE','VERIFIED_DENIAL']);
 const own=(x,k)=>Object.prototype.hasOwnProperty.call(x,k);
@@ -45,7 +48,32 @@ const eventKeys=['schema','requestId','outcomeId','receiptHash','formulaReceiptH
 const obligationKeys=['schema','obligationId','requestId','outcomeId','receiptHash',
  'receiptRecordId','receiptCommitId','admissionKey','eventDigest','commitState',
  'scope','origin','event'];
-const hasExact=(x,keys)=>obj(x)&&Object.keys(x).sort().join('|')===[...keys].sort().join('|');
+const hasExact=(x,keys)=>obj(x)&&Object.keys(x).length===keys.length&&keys.every(k=>own(x,k));
+const eventIdentityFields=['executionReceiptSha256','receiptChainProofSha256',
+ 'executionReceiptIssuerId','receiptChainAuthorityId'];
+const identityFields=[...eventIdentityFields,'receiptPayloadSha256'];
+const v2EventKeys=[...eventKeys.filter(k=>k!=='receiptHash'),...eventIdentityFields];
+const v2ObligationKeys=[...obligationKeys.filter(k=>k!=='receiptHash'),...identityFields];
+const isV2=o=>o?.schema===LEARNING_OBLIGATION_SCHEMA_V2;
+const matches=(actual,expected)=>obj(actual)&&Object.entries(expected).every(([k,v])=>own(actual,k)&&actual[k]===v);
+const requestUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const uuid5=/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export function receiptIdentityClaims(o){
+ return isV2(o)?{obligationSchema:o.schema,...Object.fromEntries(identityFields.map(k=>[k,o[k]]))}
+  :{receiptHash:o.receiptHash};
+}
+export function receiptIdentityMatches(actual,o){
+ return matches(actual,receiptIdentityClaims(o))&&
+  (isV2(o)?!own(actual,'receiptHash'):!identityFields.some(k=>own(actual,k))&&actual.obligationSchema!==LEARNING_OBLIGATION_SCHEMA_V2);
+}
+// Host context is routing scope, NOT evidence of permission. Each protected
+// verifier and durable readback must independently bind these exact identities.
+const actorScope=c=>obj(c)&&isId(c.tenantId)&&isId(c.workerId)?
+ {tenantId:c.tenantId,workerId:c.workerId}:null;
+const lineage=o=>({obligationId:o.obligationId,requestId:o.requestId,outcomeId:o.outcomeId,
+ receiptRecordId:o.receiptRecordId,receiptCommitId:o.receiptCommitId,
+ eventDigest:o.eventDigest,admissionKey:o.admissionKey,scope:o.scope});
+
 
 /** Stable, language-neutral canonical JSON: recursively sort object keys. */
 export function digestLearningEvent(event){
@@ -54,24 +82,32 @@ export function digestLearningEvent(event){
 }
 
 export function assessCommittedObligation(obligation,{obligationId,scope=INSTITUTIONAL_SCOPE}={}){
- if(!hasExact(obligation,obligationKeys)||!hasExact(obligation?.event,eventKeys))
+ const v2=isV2(obligation);
+ if(!hasExact(obligation,v2?v2ObligationKeys:obligationKeys)||!hasExact(obligation?.event,v2?v2EventKeys:eventKeys))
   return blocked('OBLIGATION_SCHEMA_UNRECOGNIZED');
  if(!isId(obligationId||'')||obligation.obligationId!==obligationId||
     !isKeyPart(obligation.requestId)||!isKeyPart(obligation.outcomeId)||
     !isId(obligation.receiptRecordId)||!isId(obligation.receiptCommitId)||
-    !isHash(obligation.receiptHash)||!isHash(obligation.eventDigest))
+    !isHash(obligation.eventDigest)||
+    (v2?(!requestUuid.test(obligation.requestId)||!uuid5.test(obligation.receiptRecordId)||
+      !uuid5.test(obligation.receiptCommitId)||obligation.receiptRecordId===obligation.receiptCommitId||
+      ![obligation.executionReceiptSha256,obligation.receiptChainProofSha256,obligation.receiptPayloadSha256].every(isHash)||
+      new Set([obligation.executionReceiptSha256,obligation.receiptChainProofSha256,obligation.receiptPayloadSha256]).size!==3||
+      !isId(obligation.executionReceiptIssuerId)||!isId(obligation.receiptChainAuthorityId)):
+      !isHash(obligation.receiptHash)))
   return blocked('OBLIGATION_IDENTITY_OR_DIGEST_INVALID');
- if(obligation.schema!==LEARNING_OBLIGATION_SCHEMA||
-    obligation.event.schema!==LEARNING_EVENT_SCHEMA||
+ if(obligation.schema!==(v2?LEARNING_OBLIGATION_SCHEMA_V2:LEARNING_OBLIGATION_SCHEMA)||
+    obligation.event.schema!==(v2?LEARNING_EVENT_SCHEMA_V2:LEARNING_EVENT_SCHEMA)||
     obligation.commitState!=='COMMITTED'||
     obligation.origin!=='CANONICAL_RECEIPT_AUTHORITY'||
     obligation.scope!==scope||scope!==INSTITUTIONAL_SCOPE)
   return blocked('OBLIGATION_NOT_COMMITTED_OR_SCOPE_INELIGIBLE');
- if(obligation.admissionKey!==obligation.requestId+':'+obligation.outcomeId+':'+obligation.receiptHash)
+ if(obligation.admissionKey!==obligation.requestId+':'+obligation.outcomeId+':'+(v2?obligation.receiptChainProofSha256:obligation.receiptHash))
   return blocked('ADMISSION_KEY_CORRELATION_INVALID');
  const e=obligation.event;
  if(e.scope!==scope||e.requestId!==obligation.requestId||
-    e.outcomeId!==obligation.outcomeId||e.receiptHash!==obligation.receiptHash||
+    e.outcomeId!==obligation.outcomeId||
+    (v2?!eventIdentityFields.every(k=>e[k]===obligation[k]):e.receiptHash!==obligation.receiptHash)||
     ![e.formulaReceiptHash,e.veritasPreReceiptHash,e.veritasPostReceiptHash,
        e.independentReadbackHash].every(x=>isHash(x))||
     !isId(e.capabilityId)||!isId(e.patternCode)||
@@ -105,12 +141,13 @@ async function inspectBindings(deps,scope){
  }
  return {status:'QUALIFIED_BOUNDARY_CLAIM'};
 }
-const actualRecord=(record,obligation,expectedRecordId)=>obj(record)&&record.status==='ADMITTED_VERIFIED'&&
+const actualRecord=(record,obligation,expectedRecordId,actor)=>obj(record)&&record.status==='ADMITTED_VERIFIED'&&
  record.authority==='leeway-learning-ledger'&&record.durableReadbackVerified===true&&
  isId(record.recordId||'')&&record.recordId===expectedRecordId&&isHash(record.readbackSha256||'')&&
  record.admissionKey===obligation.admissionKey&&
  record.requestId===obligation.requestId&&record.outcomeId===obligation.outcomeId&&
- record.receiptHash===obligation.receiptHash&&
+ receiptIdentityMatches(record,obligation)&&
+ (!isV2(obligation)||matches(record,{...actor,obligationId:obligation.obligationId}))&&
  record.receiptRecordId===obligation.receiptRecordId&&
  record.receiptCommitId===obligation.receiptCommitId&&
  record.eventDigest===obligation.eventDigest&&
@@ -131,6 +168,7 @@ const actualRecord=(record,obligation,expectedRecordId)=>obj(record)&&record.sta
  */
 export async function reconcileLearningObligation({
  obligationId,receiptAuthority,independentVeritas,canonicalLedger,
+ verifyLearningPermission,learningPermissionContext,
  scope=INSTITUTIONAL_SCOPE
 }={}){
  if(!isId(obligationId||'')||scope!==INSTITUTIONAL_SCOPE)
@@ -146,16 +184,22 @@ export async function reconcileLearningObligation({
     typeof canonicalLedger.readback!=='function')
   return blocked('CANONICAL_PROVIDER_METHOD_UNBOUND');
 
+ const actor=actorScope(learningPermissionContext);
  let obligation;
- try{obligation=await receiptAuthority.readCommittedObligation({obligationId,scope,readOnly:true});}
+ try{obligation=await receiptAuthority.readCommittedObligation({obligationId,scope,...(actor||{}),readOnly:true});}
  catch{return pending('RECEIPT_OWNED_OBLIGATION_UNAVAILABLE');}
  const shape=assessCommittedObligation(obligation,{obligationId,scope});
  if(shape.status!=='SOURCE_SHAPE_VALID')return shape;
+ const v2=isV2(obligation),identity=receiptIdentityClaims(obligation);
+ if(v2&&(!actor||typeof verifyLearningPermission!=='function'))
+  return blocked('V2_PROTECTED_LEARNING_PERMISSION_UNBOUND');
+ const v2Context=v2?{...lineage(obligation),...identity,...actor}:{};
+
  // Original receipt keeper, not Learning, must attest that the OUTBOX
  // obligation was committed in the SAME durable transaction as the receipt.
  let commit;
  try{commit=await receiptAuthority.verifyAtomicReceiptCommit({
-   obligationId,requestId:obligation.requestId,receiptHash:obligation.receiptHash,
+   obligationId,requestId:obligation.requestId,...identity,...v2Context,
    receiptRecordId:obligation.receiptRecordId,
    receiptCommitId:obligation.receiptCommitId,eventDigest:obligation.eventDigest,
    readOnly:true
@@ -163,7 +207,8 @@ export async function reconcileLearningObligation({
  if(commit?.status!=='VERIFIED'||commit.atomicWithReceipt!==true||
     commit.canonicalChainVerified!==true||commit.independentReadbackVerified!==true||
     commit.obligationId!==obligationId||commit.requestId!==obligation.requestId||
-    commit.receiptHash!==obligation.receiptHash||
+    !receiptIdentityMatches(commit,obligation)||
+    (v2&&!matches(commit,v2Context))||
     commit.receiptRecordId!==obligation.receiptRecordId||
     commit.receiptCommitId!==obligation.receiptCommitId||
     commit.eventDigest!==obligation.eventDigest)
@@ -172,30 +217,47 @@ export async function reconcileLearningObligation({
  let decision;
  try{decision=await independentVeritas.verifyOutcomeEvidence({
    obligationId,admissionKey:obligation.admissionKey,event:obligation.event,
-   receiptHash:obligation.receiptHash,readOnly:true
+   ...identity,...v2Context,readOnly:true
  });}catch{return pending('INDEPENDENT_VERITAS_RECHECK_UNAVAILABLE');}
  if(decision?.status!=='VERIFIED'||decision.independentVerified!==true||
     decision.privacyCleared!==true||decision.transferEligible!==true||
     decision.admissionKey!==obligation.admissionKey||
     decision.eventDigest!==obligation.eventDigest||
     decision.requestId!==obligation.requestId||
-    decision.receiptHash!==obligation.receiptHash||
+    !receiptIdentityMatches(decision,obligation)||
+    (v2&&!matches(decision,v2Context))||
     decision.outcomeState!==obligation.event.outcomeState||
     decision.scope!==scope)
   return blocked('INDEPENDENT_VERITAS_OUTCOME_NOT_QUALIFIED');
 
+ // The original Runtime LG-08 gate is mandatory for v2, even on replay.
+ // Only a host-bound protected verifier may return a qualified decision.
+ let permission;
+ if(v2){
+  try{permission=await verifyLearningPermission({...v2Context,
+    requiredStage:'LG-08',requiredPermission:'LEARN_ADMIT_CANONICAL'});}
+  catch{return blocked('V2_LEARNING_PERMISSION_VERIFIER_FAILED');}
+  if(!matches(permission,v2Context)||!receiptIdentityMatches(permission,obligation)||
+     permission.status!=='PASS'||permission.issuerTrusted!==true||
+     permission.scopeGrantVerified!==true||permission.workerRoleBound!==true||
+     permission.standardsRevisionVerified!==true||permission.stage!=='LG-08'||
+     permission.permission!=='LEARN_ADMIT_CANONICAL'||
+     typeof permission.grantReference!=='string'||!permission.grantReference.trim())
+   return blocked('V2_LEARNING_PERMISSION_NOT_QUALIFIED');
+ }
+
  async function readAndCheck(recordId){
   let record;
   try{record=await canonicalLedger.readback({recordId,admissionKey:obligation.admissionKey,
-     scope,readOnly:true});}
+     scope,...v2Context,readOnly:true});}
   catch{return pending('CANONICAL_LEARNING_READBACK_UNAVAILABLE',{admissionKey:obligation.admissionKey});}
-  if(!actualRecord(record,obligation,recordId))
+  if(!actualRecord(record,obligation,recordId,actor))
    return disputed('LEARNING_READBACK_IDENTITY_OR_DIGEST_DISPUTED',
      {admissionKey:obligation.admissionKey});
   return result('ADMITTED_VERIFIED','CANONICAL_SAME_KEY_DURABLE_READBACK',{
    canonicalLearningAdmitted:true,admissionKey:obligation.admissionKey,
    recordId:record.recordId,readbackSha256:record.readbackSha256,
-   eventDigest:obligation.eventDigest,receiptHash:obligation.receiptHash,
+   eventDigest:obligation.eventDigest,...identity,...v2Context,
    receiptRecordId:obligation.receiptRecordId,
    receiptCommitId:obligation.receiptCommitId,
    outcomeState:record.outcomeState,replaySafe:true,
@@ -205,9 +267,11 @@ export async function reconcileLearningObligation({
 
  let found;
  try{found=await canonicalLedger.findByAdmissionKey({admissionKey:obligation.admissionKey,
-   scope,readOnly:true});}
+   scope,...v2Context,readOnly:true});}
  catch{return pending('CANONICAL_LEARNING_LOOKUP_UNAVAILABLE',{admissionKey:obligation.admissionKey});}
  if(found?.status==='FOUND'){
+   if(v2&&(!receiptIdentityMatches(found,obligation)||!matches(found,v2Context)))
+     return disputed('CANONICAL_LOOKUP_V2_IDENTITY_DISPUTED');
    if(found.eventDigest!==obligation.eventDigest)
      return disputed('ADMISSION_KEY_REUSED_WITH_DIFFERENT_DIGEST',{admissionKey:obligation.admissionKey});
    if(!isId(found.recordId||''))
@@ -216,6 +280,8 @@ export async function reconcileLearningObligation({
  }
  if(found?.status==='DISPUTED')
    return disputed('CANONICAL_ADMISSION_KEY_DISPUTED',{admissionKey:obligation.admissionKey});
+ if(v2&&found?.status==='NOT_FOUND'&&(!receiptIdentityMatches(found,obligation)||!matches(found,v2Context)))
+   return pending('CANONICAL_LOOKUP_V2_SCOPE_UNVERIFIED',{admissionKey:obligation.admissionKey});
  if(found?.status!=='NOT_FOUND')
    return pending('CANONICAL_LOOKUP_UNCERTAIN',{admissionKey:obligation.admissionKey});
 
@@ -224,7 +290,8 @@ export async function reconcileLearningObligation({
  let accepted;
  try{accepted=await canonicalLedger.admit({admissionKey:obligation.admissionKey,
     eventDigest:obligation.eventDigest,event:obligation.event,
-    qualification:decision,receiptCommit:commit,scope});}
+    qualification:decision,receiptCommit:commit,scope,...v2Context,
+    ...(v2?{learningPermission:permission}:{})});}
  catch{return pending('CANONICAL_APPEND_OUTCOME_UNKNOWN_RECONCILE_BY_KEY',
     {admissionKey:obligation.admissionKey});}
  if(accepted?.status==='CONFLICT')
@@ -261,7 +328,7 @@ export function inspectLearningIngressRequirements({receiptOutbox,veritas,canoni
  * unrelated admitted items. The original receipt owner retains the ACK duty.
  */
 export async function drainCommittedLearningObligations({
- receiptAuthority,independentVeritas,canonicalLedger,
+ receiptAuthority,independentVeritas,canonicalLedger,verifyLearningPermission,learningPermissionContext,
  scope=INSTITUTIONAL_SCOPE,limit=10
 }={}){
  if(scope!==INSTITUTIONAL_SCOPE||!Number.isInteger(limit)||limit<1||limit>50)
@@ -281,7 +348,7 @@ export async function drainCommittedLearningObligations({
   return blocked('RECEIPT_OUTBOX_PROVIDER_UNQUALIFIED');
  let ids;
  try{ids=await receiptAuthority.listPendingObligationIds({
-   scope,limit,readOnly:true});}
+   scope,limit,...(actorScope(learningPermissionContext)||{}),readOnly:true});}
  catch{return pending('RECEIPT_OUTBOX_PENDING_INDEX_UNAVAILABLE');}
  if(!Array.isArray(ids)||ids.length>limit||
     ids.some(x=>!isId(x||''))||new Set(ids).size!==ids.length)
@@ -289,7 +356,7 @@ export async function drainCommittedLearningObligations({
  const results=[];
  for(const obligationId of ids){
    const decision=await reconcileLearningObligation({
-     obligationId,receiptAuthority,independentVeritas,canonicalLedger,scope});
+     obligationId,receiptAuthority,independentVeritas,canonicalLedger,verifyLearningPermission,learningPermissionContext,scope});
    results.push({obligationId,status:decision.status,reason:decision.reason,
      recordId:decision.recordId||null,admissionKey:decision.admissionKey||null});
  }

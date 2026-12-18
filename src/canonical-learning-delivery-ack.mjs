@@ -9,10 +9,12 @@ WHERE: src/canonical-learning-delivery-ack.mjs
 WHEN: Creator-authorized C3 integration, source only.
 HOW: Reuse current Learning inbox qualification, original Receipt Authority ACK lookup and exact durable readback.
 AUTHORITY: No new Receipt Ledger writer, issuer, verifier, skill promotion, or production grant.
+DB02.71: Additive v2 source-review handoff; v1 historical ACK remains unchanged.
 LICENSE: MIT
 */
 import {
- assessCommittedObligation,reconcileLearningObligation,INSTITUTIONAL_SCOPE
+ assessCommittedObligation,reconcileLearningObligation,INSTITUTIONAL_SCOPE,
+ LEARNING_OBLIGATION_SCHEMA_V2,receiptIdentityClaims,receiptIdentityMatches
 } from './canonical-learning-inbox.mjs';
 
 const HASH=/^[a-f0-9]{64}$/;
@@ -36,7 +38,10 @@ const ackMatches=(ack,obligation,learning)=>{
  return ack.obligationId===obligation.obligationId&&
     ack.receiptCommitId===obligation.receiptCommitId&&
     ack.receiptRecordId===obligation.receiptRecordId&&
-    ack.receiptHash===obligation.receiptHash&&
+    receiptIdentityMatches(ack,obligation)&&
+    (obligation.schema!==LEARNING_OBLIGATION_SCHEMA_V2||
+     (ack.tenantId===learning.tenantId&&ack.workerId===learning.workerId&&
+      ack.requestId===obligation.requestId&&ack.outcomeId===obligation.outcomeId&&ack.scope===obligation.scope))&&
     ack.eventDigest===obligation.eventDigest&&
     ack.admissionKey===obligation.admissionKey&&
     ack.learningRecordId===learning.recordId&&
@@ -51,7 +56,7 @@ const ackMatches=(ack,obligation,learning)=>{
  * ACK. A new ACK is not attempted on this same ambiguous invocation.
  */
 export async function reconcileLearningDeliveryAck({
- obligationId,receiptAuthority,independentVeritas,canonicalLedger,
+ obligationId,receiptAuthority,independentVeritas,canonicalLedger,verifyLearningPermission,learningPermissionContext,
  scope=INSTITUTIONAL_SCOPE
 }={}){
  if(!isId(obligationId||'')||scope!==INSTITUTIONAL_SCOPE)
@@ -64,7 +69,7 @@ export async function reconcileLearningDeliveryAck({
  // Reuse original independent receipt+Veritas+canonical Learning qualification
  // and its durable readback, not a task-supplied "learning completed" flag.
  const learning=await reconcileLearningObligation({
-   obligationId,receiptAuthority,independentVeritas,canonicalLedger,scope
+   obligationId,receiptAuthority,independentVeritas,canonicalLedger,verifyLearningPermission,learningPermissionContext,scope
  });
  if(learning.status!=='ADMITTED_VERIFIED'||learning.canonicalLearningAdmitted!==true)
    return respond(learning.status==='DISPUTED'?'DISPUTED':
@@ -72,14 +77,17 @@ export async function reconcileLearningDeliveryAck({
      'ACK_WITHHELD_LEARNING_NOT_AUTHENTICATED',
      {learningStatus:learning.status,learningReason:learning.reason});
 
+ const v2=learning.obligationSchema===LEARNING_OBLIGATION_SCHEMA_V2;
+ const context=v2?{tenantId:learning.tenantId,workerId:learning.workerId}:{};
  let obligation;
  try{obligation=await receiptAuthority.readCommittedObligation({
-   obligationId,scope,readOnly:true});}
+   obligationId,scope,...context,readOnly:true});}
  catch{return pending('ACK_ORIGINAL_OBLIGATION_UNAVAILABLE');}
  if(assessCommittedObligation(obligation,{obligationId,scope}).status!=='SOURCE_SHAPE_VALID'||
     obligation.admissionKey!==learning.admissionKey||
     obligation.eventDigest!==learning.eventDigest||
-    obligation.receiptHash!==learning.receiptHash||
+    (obligation.schema===LEARNING_OBLIGATION_SCHEMA_V2)!==v2||
+    !receiptIdentityMatches(learning,obligation)||
     obligation.receiptRecordId!==learning.receiptRecordId||
     obligation.receiptCommitId!==learning.receiptCommitId)
    return disputed('ACK_ORIGINAL_RECEIPT_OBLIGATION_CHANGED');
@@ -88,7 +96,8 @@ export async function reconcileLearningDeliveryAck({
    obligationId,
    receiptCommitId:obligation.receiptCommitId,
    receiptRecordId:obligation.receiptRecordId,
-   receiptHash:obligation.receiptHash,
+   ...receiptIdentityClaims(obligation),...context,
+   ...(v2?{requestId:obligation.requestId,outcomeId:obligation.outcomeId,scope}:{}),
    admissionKey:obligation.admissionKey,
    eventDigest:obligation.eventDigest,
    learningRecordId:learning.recordId,
@@ -96,7 +105,7 @@ export async function reconcileLearningDeliveryAck({
  };
  let before;
  try{before=await receiptAuthority.readDeliveryAck({
-   obligationId,scope,readOnly:true});}
+   obligationId,scope,...context,readOnly:true});}
  catch{return pending('RECEIPT_ACK_LOOKUP_UNAVAILABLE');}
  if(before?.status==='FOUND'){
    if(!ackMatches(before.ack,obligation,learning))
@@ -108,6 +117,10 @@ export async function reconcileLearningDeliveryAck({
  }
  if(before?.status==='CONFLICT')
    return disputed('RECEIPT_ACK_INDEX_CONFLICT');
+ if(v2&&before?.status==='NOT_FOUND'&&(!receiptIdentityMatches(before,obligation)||
+    before.obligationId!==obligationId||before.tenantId!==context.tenantId||
+    before.workerId!==context.workerId||before.scope!==scope||before.admissionKey!==obligation.admissionKey))
+   return pending('RECEIPT_ACK_LOOKUP_V2_SCOPE_UNVERIFIED');
  if(before?.status!=='NOT_FOUND')
    return pending('RECEIPT_ACK_LOOKUP_UNCERTAIN');
 
@@ -125,7 +138,7 @@ export async function reconcileLearningDeliveryAck({
 
  let after;
  try{after=await receiptAuthority.readDeliveryAck({
-   obligationId,scope,readOnly:true});}
+   obligationId,scope,...context,readOnly:true});}
  catch{return pending('RECEIPT_ACK_DURABLE_READBACK_UNAVAILABLE');}
  if(after?.status!=='FOUND')
    return pending('RECEIPT_ACK_DURABLE_READBACK_PENDING');
